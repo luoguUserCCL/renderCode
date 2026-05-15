@@ -1,6 +1,8 @@
 const { createHighlighter } = require('shiki');
 const fs = require('fs');
 
+const SPLIT_MARKER = '|||FONT_SPLIT|||';
+
 async function main() {
   const srcFile = process.argv[2];
   const themeJsonPath = process.argv[3];
@@ -28,7 +30,9 @@ async function main() {
   }
   const code = fs.readFileSync(srcFile, 'utf-8');
   const themeData = JSON.parse(stripJsonc(fs.readFileSync(themeJsonPath, 'utf-8')));
-  const fontB64 = fs.readFileSync(b64FilePath, 'utf-8').trim();
+  const fontB64Raw = fs.readFileSync(b64FilePath, 'utf-8').trim();
+
+  const fontB64List = fontB64Raw.split(SPLIT_MARKER).filter(s => s.length > 0);
 
   const themeName = themeData.name || 'custom-theme';
   const customTheme = {
@@ -52,6 +56,26 @@ async function main() {
   const bgColor = (customTheme.colors && customTheme.colors['editor.background']) || '#1e1e1e';
   const fgColor = (customTheme.colors && customTheme.colors['editor.foreground']) || '#d4d4d4';
 
+  const commentColors = new Set();
+  const stringColors = new Set();
+  for (const tc of customTheme.tokenColors) {
+    const scopes = typeof tc.scope === 'string'
+      ? [tc.scope]
+      : Array.isArray(tc.scope) ? tc.scope : [];
+    for (const scope of scopes) {
+      if (/\bcomment\b/.test(scope)) {
+        if (tc.settings && tc.settings.foreground) {
+          commentColors.add(tc.settings.foreground);
+        }
+      }
+      if (/\bstring\b/.test(scope)) {
+        if (tc.settings && tc.settings.foreground) {
+          stringColors.add(tc.settings.foreground);
+        }
+      }
+    }
+  }
+
   let bracketDepth = 0;
   const openBrackets = new Set(['(', '[', '{']);
   const closeBrackets = new Set([')', ']', '}']);
@@ -66,6 +90,15 @@ async function main() {
 
   function renderToken(token) {
     const color = token.color || fgColor;
+    const isNonCode = token.color != null
+      && (commentColors.has(token.color) || stringColors.has(token.color));
+    if (isNonCode) {
+      let html = '';
+      for (const ch of token.content) {
+        html += `<span style="color:${esc(color)}">${esc(ch)}</span>`;
+      }
+      return html;
+    }
     let html = '';
     for (const ch of token.content) {
       if (openBrackets.has(ch)) {
@@ -108,21 +141,32 @@ async function main() {
   const svgWidth = Math.max(maxCols * fw * 0.6 + 60, 400);
   const svgHeight = Math.max(lineCount * fw * 1.5 + 40, 100);
 
+  let fontFaceCss = '';
+  const fontFamilyNames = [];
+  for (let i = 0; i < fontB64List.length; i++) {
+    const familyName = `EmbeddedFont${i}`;
+    fontFamilyNames.push(`'${familyName}'`);
+    fontFaceCss += `
+@font-face {
+  font-family: '${familyName}';
+  src: url("data:font/ttf;base64,${fontB64List[i]}") format("truetype");
+  font-weight: ${fontWeight};
+  font-style: normal;
+}`;
+  }
+
+  const fontFamilyStack = fontFamilyNames.join(',') + ',monospace';
+
   const svg = `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${svgWidth}" height="${svgHeight}" viewBox="0 0 ${svgWidth} ${svgHeight}" style="background-color:${esc(bgColor)}">
 <defs>
 <style type="text/css">
-@font-face {
-  font-family: 'EmbeddedFont';
-  src: url("data:font/ttf;base64,${fontB64}") format("truetype");
-  font-weight: ${fontWeight};
-  font-style: normal;
-}
+${fontFaceCss}
 </style>
 </defs>
 <rect width="100%" height="100%" fill="${esc(bgColor)}"/>
 <foreignObject x="20" y="10" width="${svgWidth - 40}" height="${svgHeight - 20}">
-<div xmlns="http://www.w3.org/1999/xhtml" style="font-family:'EmbeddedFont',monospace;font-size:${fontSize}px;font-weight:${fontWeight};color:${esc(fgColor)};background-color:${esc(bgColor)};white-space:pre;tab-size:4;line-height:1.5;margin:0;padding:0;">
+<div xmlns="http://www.w3.org/1999/xhtml" style="font-family:${fontFamilyStack};font-size:${fontSize}px;font-weight:${fontWeight};color:${esc(fgColor)};background-color:${esc(bgColor)};white-space:pre;tab-size:4;line-height:1.5;margin:0;padding:0;">
 ${codeHtml}</div>
 </foreignObject>
 </svg>`;

@@ -14,26 +14,58 @@ if ($themeDialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { exi
 $themeJson = $themeDialog.FileName
 
 $fontDialog = New-Object System.Windows.Forms.OpenFileDialog
-$fontDialog.Title = "Select Font File (TTF/TTC)"
+$fontDialog.Title = "Select Font Files (TTF/TTC) - Multi-select OK"
 $fontDialog.Filter = "Font Files (*.ttf;*.ttc)|*.ttf;*.ttc|All Files (*.*)|*.*"
+$fontDialog.Multiselect = $true
 if ($fontDialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { exit }
-$fontFile = $fontDialog.FileName
+$fontFiles = $fontDialog.FileNames
 
-$pfc = New-Object System.Drawing.Text.PrivateFontCollection
-$pfc.AddFontFile($fontFile)
-$families = $pfc.Families
-
-if ($families.Count -gt 1) {
-    Write-Host "Multiple fonts found in TTC:"
+$allFonts = @()
+$globalIdx = 0
+foreach ($ff in $fontFiles) {
+    $fileName = [System.IO.Path]::GetFileName($ff)
+    $pfc = New-Object System.Drawing.Text.PrivateFontCollection
+    $pfc.AddFontFile($ff)
+    $families = $pfc.Families
     for ($i = 0; $i -lt $families.Count; $i++) {
-        Write-Host "  [$i] $($families[$i].Name)"
+        $allFonts += ,@($ff, $families[$i].Name)
+        $globalIdx++
     }
-    $sel = Read-Host "Select font index"
-    $fontName = $families[[int]$sel].Name
-} else {
-    $fontName = $families[0].Name
 }
-Write-Host "Selected font: $fontName"
+
+if ($allFonts.Count -eq 0) {
+    Write-Host "Error: No fonts found in selected files."
+    exit 1
+}
+
+Write-Host "`nAll available fonts:"
+for ($i = 0; $i -lt $allFonts.Count; $i++) {
+    $fn = [System.IO.Path]::GetFileName($allFonts[$i][0])
+    Write-Host "  [$i] $($allFonts[$i][1])  ($fn)"
+}
+
+$sel = Read-Host "`nSelect font index (comma-separated, e.g. 10,11,5)"
+$indices = $sel -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' }
+
+$fontPairs = @()
+foreach ($idxStr in $indices) {
+    $idx = [int]$idxStr
+    if ($idx -ge 0 -and $idx -lt $allFonts.Count) {
+        $fontPairs += ,@($allFonts[$idx][0], $allFonts[$idx][1])
+    } else {
+        Write-Host "Warning: Index $idx out of range (0..$($allFonts.Count - 1)), skipping."
+    }
+}
+
+if ($fontPairs.Count -eq 0) {
+    Write-Host "Error: No valid fonts selected."
+    exit 1
+}
+
+Write-Host "`nFont priority order (fallback chain):"
+for ($i = 0; $i -lt $fontPairs.Count; $i++) {
+    Write-Host "  [$i] $($fontPairs[$i][1])"
+}
 
 $fontSizeInput = Read-Host "Font size (default 14)"
 $fontSize = if ($fontSizeInput) { $fontSizeInput } else { "14" }
@@ -45,14 +77,19 @@ $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $tempB64 = Join-Path $env:TEMP "font_$(Get-Random).b64"
 $outputSvg = Join-Path $scriptDir "output.svg"
 
-Write-Host "Running font subsetting..."
-$pythonResult = & python "$scriptDir\subset_font.py" $srcFile $fontFile $fontName 2>$null
+$pyArgs = @($srcFile)
+foreach ($pair in $fontPairs) {
+    $pyArgs += $pair[0]
+    $pyArgs += $pair[1]
+}
+$pyArgs += $tempB64
+
+Write-Host "`nRunning font subsetting..."
+& python "$scriptDir\subset_font.py" @pyArgs
 if ($LASTEXITCODE -ne 0) {
-    $errOutput = & python "$scriptDir\subset_font.py" $srcFile $fontFile $fontName 2>&1
-    Write-Host "Python error: $errOutput"
+    Write-Host "Python error"
     exit 1
 }
-[System.IO.File]::WriteAllText($tempB64, $pythonResult, [System.Text.Encoding]::UTF8)
 
 Write-Host "Running SVG rendering..."
 & node "$scriptDir\render.js" $srcFile $themeJson $fontSize $fontWeight $tempB64 $outputSvg
